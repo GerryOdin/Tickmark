@@ -1,6 +1,7 @@
 // Tickmark — swing-trading research desk (static app, data from data/*.json)
 import { fearGreedRow, marketCards, statPills, bindMarketCards, viewFear } from './market.js';
 import { sma, ema, bollinger, rsi, macd, supportResistance } from './indicators.js';
+import { alphaTrend, letterSignals, signalMarker, signalLegendHtml, SIGNAL_TEXT, SIG_COLORS } from './signals.js';
 
 const view = document.getElementById('view');
 const LC = window.LightweightCharts;
@@ -365,6 +366,7 @@ async function viewTicker(symRaw) {
         <div class="card" style="padding:8px">
           <div class="chart-wrap"><div class="legend" id="legend"></div><div id="chart"></div></div>
           <div id="panes"></div>
+          <div id="sigkey"></div>
         </div>
         <div class="pin-toggles" id="indtoggles"></div>
         <div class="pin-toggles"><span class="muted" style="font-size:12px;align-self:center">Pins</span>${Object.entries(PIN_TYPES).map(([k, v]) => `<button class="toggle ${enabled[k] ? 'on' : ''}" data-pt="${k}"><i style="background:${v.color}"></i>${v.label}</button>`).join('')}</div>
@@ -401,10 +403,10 @@ async function viewTicker(symRaw) {
 
   // --- indicator settings (remembered per device)
   const IND = {
-    sr: 'Support / resistance', ema: 'EMA 20/50/100/200', sma: 'SMA 50/200', bb: 'Bollinger Bands',
+    trend: 'Trend signals', sr: 'Support / resistance', ema: 'EMA 20/50/100/200', sma: 'SMA 50/200', bb: 'Bollinger Bands',
     vol: 'Volume', plan: 'Stop / target', score: 'Agent score', rsi: 'RSI', macd: 'MACD',
   };
-  const on = { sr: true, ema: true, sma: false, bb: false, vol: true, plan: true, score: true, rsi: true, macd: false, ...store.get('ind', {}) };
+  const on = { trend: true, sr: true, ema: true, sma: false, bb: false, vol: true, plan: true, score: true, rsi: true, macd: false, ...store.get('ind', {}) };
   document.getElementById('indtoggles').innerHTML = `<span class="muted" style="font-size:12px;align-self:center">Indicators</span>`
     + Object.entries(IND).map(([k, v]) => `<button class="toggle ${on[k] ? 'on' : ''}" data-ind="${k}">${v}</button>`).join('');
 
@@ -431,6 +433,9 @@ async function viewTicker(symRaw) {
     sma50: sma(closes, 50), sma200: sma(closes, 200), bb: bollinger(closes), rsi: rsiArr, rsiMa,
     macd: macd(closes), sr: supportResistance(bars),
   };
+  calc.trend = alphaTrend(bars, rsiArr);
+  calc.letters = letterSignals(bars, rsiArr, calc.sr);
+  const sigs = [...calc.trend.turns, ...calc.letters];
   const EMA_C = { ema20: '#f23645', ema50: '#ff9800', ema100: '#22d3ee', ema200: '#3b5bfd' };
   const SMA_C = { sma50: '#60a5fa', sma200: '#fbbf24' };
   const toLine = (arr) => arr.map((v, k) => (v == null ? { time: dates[k] } : { time: dates[k], value: v }));
@@ -482,6 +487,12 @@ async function viewTicker(symRaw) {
       addLine(main, calc.bb.mid, 'rgba(148,163,184,.5)', { lineWidth: 1, lineStyle: LC.LineStyle.Dashed });
     }
     if (on.ema) Object.entries(EMA_C).forEach(([k, c]) => addLine(main, calc[k], c));
+    if (on.trend) {
+      const tl = main.addLineSeries({ lineWidth: 3, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      tl.setData(calc.trend.line.map((v, k) => (v == null ? { time: dates[k] }
+        : { time: dates[k], value: v, color: calc.trend.dir[k] < 0 ? SIG_COLORS.down : SIG_COLORS.up })));
+    }
+    document.getElementById('sigkey').innerHTML = on.trend ? signalLegendHtml() : '';
     if (on.sma) Object.entries(SMA_C).forEach(([k, c]) => addLine(main, calc[k], c, { lineStyle: LC.LineStyle.Dashed }));
     if (on.sr) {
       calc.sr.forEach((l) => candles.createPriceLine({ price: l.price, color: 'rgba(227,200,75,.85)', lineWidth: 1, lineStyle: LC.LineStyle.Solid, axisLabelVisible: true, axisLabelColor: '#e3c84b', axisLabelTextColor: '#111', title: '' }));
@@ -495,7 +506,7 @@ async function viewTicker(symRaw) {
     // --- lower panes
     const panesEl = document.getElementById('panes');
     const wanted = [['score', 'Agent score', 90], ['rsi', 'RSI 14', 110], ['macd', 'MACD 12,26,9', 110]].filter(([k]) => on[k]);
-    panesEl.innerHTML = wanted.map(([k, label, h]) => `<div class="pane"><div class="pane-label">${label} <span data-pane-val="${k}"></span></div><div id="pane-${k}" style="height:${h}px"></div></div>`).join('');
+    panesEl.innerHTML = wanted.map(([k, label, h]) => `<div class="pane"><div class="pane-label">${label} <span data-pane-val="${k}"></span></div><div id="pane-${k}" style="height:${h}px;position:relative">${k === 'rsi' ? '<i class="rsi-band"></i>' : ''}</div></div>`).join('');
     const panes = [];
     wanted.forEach(([k]) => {
       const ch = LC.createChart(document.getElementById(`pane-${k}`), paneOpts);
@@ -544,7 +555,8 @@ async function viewTicker(symRaw) {
   };
   function drawPins() {
     const vis = pins.filter((pin) => enabled[pin.type]);
-    candles.setMarkers(vis.map((pin) => marker(pin, dates[pin.idx])).sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0)));
+    const trendMarks = on.trend ? sigs.map((sg) => signalMarker(sg, dates[sg.i])) : [];
+    candles.setMarkers([...vis.map((pin) => marker(pin, dates[pin.idx])), ...trendMarks].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0)));
     const tl = document.getElementById('timeline');
     tl.innerHTML = vis.slice().reverse().map((pin, k) => `<div class="tl-item" data-k="${vis.length - 1 - k}">
       <span class="dot" style="background:${pin.type === 'news' ? COLORS.news : pin.type === 'earnings' ? COLORS.earnings : COLORS[pin.tone] || COLORS.neutral}"></span>
@@ -564,7 +576,15 @@ async function viewTicker(symRaw) {
     const vis = pins.filter((pin) => enabled[pin.type]);
     let hit = vis.filter((pin) => pin.idx === k);
     if (!hit.length) hit = vis.filter((pin) => Math.abs(pin.idx - k) <= 1);
-    if (hit.length) showPins(hit);
+    const sigHit = on.trend ? sigs.filter((sg) => sg.i === k) : [];
+    if (hit.length || sigHit.length) {
+      showPins(hit);
+      if (sigHit.length) {
+        pinCardEl.insertAdjacentHTML('afterbegin', sigHit.map((sg) => `<div class="card pin-card" style="border-left-color:${signalMarker(sg).color}">
+          <div class="meta"><span>${esc(dates[k])}</span><span class="tag">Trend signal</span><span class="tag">Computed signal</span></div>
+          <h3>${esc(SIGNAL_TEXT[sg.kind][0])}${sg.price ? ` <span class="muted num">(${fmt(sg.price)})</span>` : ''}</h3><p>${esc(SIGNAL_TEXT[sg.kind][1])}</p></div>`).join(''));
+      }
+    }
   }
   build();
 
