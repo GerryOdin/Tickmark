@@ -278,6 +278,16 @@ const PIN_TYPES = {
   earnings: { label: 'Earnings', color: COLORS.earnings },
 };
 
+// Chart looks the reader can pick from (saved per device).
+const CHART_STYLES = {
+  classic: { name: 'Classic', bg: 'transparent', text: '#8b98a8', grid: 'rgba(39,49,64,.45)', up: COLORS.bull, down: COLORS.bear, hollow: false,
+    sr: 'rgba(227,200,75,.85)', srLabel: '#e3c84b', emaWidth: 1.5 },
+  bold: { name: 'Bold', bg: '#0b0e11', text: '#c7cdd6', grid: 'rgba(0,0,0,0)', up: '#26a69a', down: '#ef5350', hollow: false,
+    sr: 'rgba(250,220,40,1)', srLabel: '#facc15', emaWidth: 2.5 },
+  calm: { name: 'Calm', bg: 'transparent', text: '#5f6b7a', grid: 'rgba(39,49,64,.18)', up: '#7dd3a8', down: '#e08585', hollow: true,
+    sr: 'rgba(227,200,75,.35)', srLabel: '#8a7f3f', emaWidth: 1 },
+};
+
 function timeStr(t) {
   if (typeof t === 'string') return t;
   if (typeof t === 'number') return new Date(t * 1000).toISOString().slice(0, 10);
@@ -368,6 +378,7 @@ async function viewTicker(symRaw) {
           <div id="panes"></div>
           <div id="sigkey"></div>
         </div>
+        <div class="pin-toggles" id="styletog"></div>
         <div class="pin-toggles" id="indtoggles"></div>
         <div class="pin-toggles"><span class="muted" style="font-size:12px;align-self:center">Pins</span>${Object.entries(PIN_TYPES).map(([k, v]) => `<button class="toggle ${enabled[k] ? 'on' : ''}" data-pt="${k}"><i style="background:${v.color}"></i>${v.label}</button>`).join('')}</div>
         <div id="pincard"><p class="muted" style="font-size:13px;margin:0">Tap a marker on the chart, or an item below, to see what happened.</p></div>
@@ -410,10 +421,19 @@ async function viewTicker(symRaw) {
   document.getElementById('indtoggles').innerHTML = `<span class="muted" style="font-size:12px;align-self:center">Indicators</span>`
     + Object.entries(IND).map(([k, v]) => `<button class="toggle ${on[k] ? 'on' : ''}" data-ind="${k}">${v}</button>`).join('');
 
+  const styleKey = CHART_STYLES[store.get('chartStyle', 'classic')] ? store.get('chartStyle', 'classic') : 'classic';
+  const cs = CHART_STYLES[styleKey];
+  document.getElementById('styletog').innerHTML = `<span class="muted" style="font-size:12px;align-self:center">Look</span>`
+    + Object.entries(CHART_STYLES).map(([k, v]) => `<button class="toggle ${k === styleKey ? 'on' : ''}" data-style="${k}">${v.name}</button>`).join('');
+  view.querySelectorAll('[data-style]').forEach((b) => b.addEventListener('click', () => {
+    store.set('chartStyle', b.dataset.style);
+    viewTicker(sym);
+  }));
+
   const base = {
     autoSize: true,
-    layout: { background: { type: 'solid', color: 'transparent' }, textColor: '#8b98a8', fontFamily: 'system-ui, sans-serif' },
-    grid: { vertLines: { color: 'rgba(39,49,64,.45)' }, horzLines: { color: 'rgba(39,49,64,.45)' } },
+    layout: { background: { type: 'solid', color: cs.bg }, textColor: cs.text, fontFamily: 'system-ui, sans-serif' },
+    grid: { vertLines: { color: cs.grid }, horzLines: { color: cs.grid } },
     rightPriceScale: { borderColor: '#273140', minimumWidth: 70 },
     timeScale: { borderColor: '#273140', rightOffset: 3 },
     crosshair: { mode: LC.CrosshairMode.Normal },
@@ -473,7 +493,9 @@ async function viewTicker(symRaw) {
 
     main = LC.createChart(document.getElementById('chart'), base);
     charts.push(main);
-    candles = main.addCandlestickSeries({ upColor: COLORS.bull, downColor: COLORS.bear, borderVisible: false, wickUpColor: COLORS.bull, wickDownColor: COLORS.bear });
+    candles = main.addCandlestickSeries(cs.hollow
+      ? { upColor: 'rgba(0,0,0,0)', downColor: cs.down, borderUpColor: cs.up, borderDownColor: cs.down, borderVisible: true, wickUpColor: cs.up, wickDownColor: cs.down }
+      : { upColor: cs.up, downColor: cs.down, borderVisible: false, wickUpColor: cs.up, wickDownColor: cs.down });
     candles.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: on.vol ? 0.2 : 0.06 } });
     candles.setData(bars.map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] })));
     if (on.vol) {
@@ -486,7 +508,7 @@ async function viewTicker(symRaw) {
       addLine(main, calc.bb.lo, 'rgba(148,163,184,.8)', { lineWidth: 1 });
       addLine(main, calc.bb.mid, 'rgba(148,163,184,.5)', { lineWidth: 1, lineStyle: LC.LineStyle.Dashed });
     }
-    if (on.ema) Object.entries(EMA_C).forEach(([k, c]) => addLine(main, calc[k], c));
+    if (on.ema) Object.entries(EMA_C).forEach(([k, c]) => addLine(main, calc[k], c, { lineWidth: cs.emaWidth }));
     if (on.trend) {
       const tl = main.addLineSeries({ lineWidth: 3, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
       tl.setData(calc.trend.line.map((v, k) => (v == null ? { time: dates[k] }
@@ -495,7 +517,7 @@ async function viewTicker(symRaw) {
     document.getElementById('sigkey').innerHTML = on.trend ? signalLegendHtml() : '';
     if (on.sma) Object.entries(SMA_C).forEach(([k, c]) => addLine(main, calc[k], c, { lineStyle: LC.LineStyle.Dashed }));
     if (on.sr) {
-      calc.sr.forEach((l) => candles.createPriceLine({ price: l.price, color: 'rgba(227,200,75,.85)', lineWidth: 1, lineStyle: LC.LineStyle.Solid, axisLabelVisible: true, axisLabelColor: '#e3c84b', axisLabelTextColor: '#111', title: '' }));
+      calc.sr.forEach((l) => candles.createPriceLine({ price: l.price, color: cs.sr, lineWidth: 1, lineStyle: LC.LineStyle.Solid, axisLabelVisible: true, axisLabelColor: cs.srLabel, axisLabelTextColor: '#111', title: '' }));
     }
     if (on.plan) {
       const p = T.latest.plan;
